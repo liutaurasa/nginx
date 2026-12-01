@@ -4,8 +4,8 @@ map $http_upgrade $connection_upgrade {
 }
 
 server {
-    listen 443 ssl; # managed by Certbot
-    server_name     {{ ([_vhost['name']] + _vhost['aliases'] | default([]) ) | join(' ') }};
+    listen          443 ssl http2; # managed by Certbot
+    server_name     {{ _vhost['name'] }};
 
     # common gzip
     gzip_types text/css text/scss text/plain text/xml application/xml application/json application/javascript;
@@ -15,9 +15,9 @@ server {
     location {{ _target['location'] | default('/') }} {
         proxy_pass_header       Authorization;
         proxy_pass              http://{{ _target['target_server'] | default('127.0.0.1') }}:{{ _target['target_port'] | default('80') }};
-{% for _header in [nginx_proxy_set_headers, (_target['proxy_set_headers'] | d(nginx_proxy_set_headers))] | community.general.lists_mergeby('name') %}
+{%  for _header in [nginx_proxy_set_headers, (_target['proxy_set_headers'] | d(nginx_proxy_set_headers))] | community.general.lists_mergeby('name') %}
         proxy_set_header        {{ _header['name'] }} {{ _header['value'] }};
-{% endfor %}
+{%  endfor %}
         proxy_http_version      1.1;
         proxy_buffering         off;
         client_max_body_size    0;
@@ -26,17 +26,23 @@ server {
         proxy_send_timeout      {{ _target['proxy_send_timeout'] | default('300') }};
         proxy_redirect          off;
         resolver                127.0.0.1;
-{%  if _target['rewrite'] is defined %}
+{%    if _target['rewrite'] is defined %}
         rewrite                 {{ _target['rewrite'] }};
-{%  endif %}
-{%  if _target['add_headers'] is defined %}
-{%    for _header in _target['add_headers'] %}
+{%    endif %}
+{%    if _target['add_headers'] is defined %}
+{%          for _header in _target['add_headers'] %}
         add_header              {{ _header['name'] }} {{ _header['value'] }};
-{%    endfor %}
-{%  endif %}
-{%  if _target['proxy_cookie_flags'] is defined %}
+{%          endfor %}
+{%    endif %}
+{%    if _target['proxy_cookie_flags'] is defined %}
         proxy_cookie_flags      {{ _target['proxy_cookie_flags'] }};
-{%  endif %}
+{%    endif %}
+    }
+{% endfor %}
+
+{% for _custom_location in _vhost['custom_locations'] | d([]) %}
+    location {{ _custom_location['path'] }} {
+        {{ _custom_location['config'] }}
     }
 {% endfor %}
 
@@ -50,12 +56,26 @@ server {
     ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
 }
 
+{% if _vhost['aliases'] is defined %}
+server {
+    listen          443 ssl http2;
+    server_name     {{ (_vhost['aliases'] | default([])) | join(' ') }};
+    
+    ssl_certificate {{ certbot_certs_installed[_vhost['name']]['certificate_path'] | default('<< DRY RUN >>') }}; # managed by Certbot
+    ssl_certificate_key {{ certbot_certs_installed[_vhost['name']]['private_key_path'] | default('<< DRY RUN >>') }}; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+    
+    return 301 https://{{ _vhost['name'] }}$request_uri;
+}
+{% endif %}
+
 server {
     listen          80;
     server_name     {{ ([_vhost['name']] + _vhost['aliases'] | default([]) ) | join(' ') }};
 
     if ($host ~ ({{ ([_vhost['name']] + _vhost['aliases'] | default([]) ) | join('|') }})) {
-        return 301 https://$host$request_uri;
+        return 301 https://{{ _vhost['name'] }}$request_uri;
     } # managed by Certbot
 
     location /.well-known {
